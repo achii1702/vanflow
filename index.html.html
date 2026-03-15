@@ -1,0 +1,1328 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VanFlow – Burapha Van Booking</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-database-compat.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ── Firebase init ──
+const firebaseConfig = {
+  apiKey: "AIzaSyDVxNY7BjM1Rm7Z7h1mgvKJNgZ9J1cQ7JQ",
+  authDomain: "vanflow-4ebdc.firebaseapp.com",
+  databaseURL: "https://vanflow-4ebdc-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "vanflow-4ebdc",
+  storageBucket: "vanflow-4ebdc.firebasestorage.app",
+  messagingSenderId: "972113729243",
+  appId: "1:972113729243:web:c2225ea7fff194e3535efe"
+};
+if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+const ADMIN_CRED = { username: 'admin', password: 'admin' };
+const ROUTE_COLORS = ['#D4A017','#E8B84B','#D4A017','#E8B84B','#C5922A','#C5922A'];
+const START_HOUR = 7, END_HOUR = 18, VANS = 6, SEATS = 12; // VANS = per pair
+
+// Estimated travel times in minutes between locations
+const TRAVEL_TIMES = {
+  'Burapha University-Rangsit': 90,
+  'Burapha University-Ekkamai': 70,
+  'Burapha University-Rama 2': 110,
+  'Rangsit-Burapha University': 90,
+  'Ekkamai-Burapha University': 70,
+  'Rama 2-Burapha University': 110,
+};
+
+// 3 route PAIRS, 6 vans shared per pair, alternating direction
+const ROUTE_PAIRS = [
+  { pairId: 1, nameA: 'Burapha University', nameB: 'Rangsit',          price: 150, color: '#D4A017' },
+  { pairId: 2, nameA: 'Burapha University', nameB: 'Ekkamai',          price: 130, color: '#C5922A' },
+  { pairId: 3, nameA: 'Burapha University', nameB: 'Rama 2',           price: 120, color: '#B8860B' },
+];
+const VANS_PER_PAIR = 6; // shared between both directions
+
+// Flatten into route objects for backward compat (id 1-6)
+const DEFAULT_ROUTES = ROUTE_PAIRS.flatMap(p => [
+  { id: p.pairId*2-1, origin: p.nameA, destination: p.nameB, price: p.price, pairId: p.pairId },
+  { id: p.pairId*2,   origin: p.nameB, destination: p.nameA, price: p.price, pairId: p.pairId },
+]);
+const DEFAULT_DRIVERS = [
+  {van_id:'VAN-01',route_id:1,driver_name:'สมชาย มีสุข',license_plate:'กข 1234 ชลบุรี',rating:4.8},
+  {van_id:'VAN-02',route_id:1,driver_name:'วิชัย ใจดี',license_plate:'ขค 5678 ชลบุรี',rating:4.5},
+  {van_id:'VAN-03',route_id:2,driver_name:'ประสิทธิ์ สว่าง',license_plate:'คง 9012 ชลบุรี',rating:4.9},
+  {van_id:'VAN-04',route_id:2,driver_name:'นิรันดร์ พรหม',license_plate:'งจ 3456 ชลบุรี',rating:4.3},
+  {van_id:'VAN-05',route_id:3,driver_name:'สุรชัย แสงทอง',license_plate:'จฉ 7890 ชลบุรี',rating:4.7},
+  {van_id:'VAN-06',route_id:3,driver_name:'ธนากร เจริญ',license_plate:'ฉช 1122 ชลบุรี',rating:4.6},
+  {van_id:'VAN-07',route_id:4,driver_name:'มานะ รักดี',license_plate:'ชซ 3344 กรุงเทพ',rating:4.4},
+  {van_id:'VAN-08',route_id:4,driver_name:'อภิชาติ เพชร',license_plate:'ซญ 5566 กรุงเทพ',rating:4.8},
+  {van_id:'VAN-09',route_id:5,driver_name:'ชาตรี บุญมี',license_plate:'ญฎ 7788 กรุงเทพ',rating:4.2},
+  {van_id:'VAN-10',route_id:5,driver_name:'พงษ์ศักดิ์ ทอง',license_plate:'ฎฏ 9900 กรุงเทพ',rating:4.9},
+  {van_id:'VAN-11',route_id:6,driver_name:'ไพโรจน์ ศรี',license_plate:'ฏฐ 1357 กรุงเทพ',rating:4.5},
+  {van_id:'VAN-12',route_id:6,driver_name:'สงกรานต์ ดาว',license_plate:'ฐฑ 2468 กรุงเทพ',rating:4.7},
+];
+const LOCS = {
+  'Burapha University':{lat:13.2830,lng:100.9247,label:'มหาวิทยาลัยบูรพา'},
+  'Rangsit':{lat:14.0375,lng:100.7277,label:'รังสิต'},
+  'Ekkamai':{lat:13.7196,lng:100.5853,label:'เอกมัย'},
+  'Rama 2':{lat:13.6515,lng:100.4507,label:'พระราม 2'},
+};
+
+const p2 = n => String(n).padStart(2,'0');
+const fmtT = (h,m) => p2(h)+':'+p2(m);
+const getNow = () => { const d=new Date(); return {h:d.getHours(),m:d.getMinutes(),s:d.getSeconds()}; };
+const genBID = () => 'VF'+Math.floor(1000+Math.random()*9000);
+
+function initRoutes(arr){
+  return arr.map((r,i)=>{
+    const pair = ROUTE_PAIRS.find(p=>p.pairId===r.pairId);
+    return {...r, color: pair ? pair.color : ROUTE_COLORS[i%ROUTE_COLORS.length], totalBooked:0};
+  });
+}
+
+// ── SCHEDULE: 07:00–18:00 every hour = 12 slots per route ──
+const SCHEDULE_HOURS = Array.from({length: END_HOUR - START_HOUR + 1}, (_, i) => START_HOUR + i);
+// e.g. [7,8,9,10,11,12,13,14,15,16,17,18]
+
+// bookings keyed by routeId-hour: { [routeId-hour]: count }
+function getSlotBooked(bookings, routeId, hour) {
+  return bookings[(routeId+'-'+hour)] || 0;
+}
+
+// Get departure slots for a route (from pair schedule, rounded to hour for booking key)
+function getRouteSlots(routeId) {
+  const route = DEFAULT_ROUTES.find(r => r.id === routeId);
+  if (!route) return SCHEDULE_HOURS.map(h=>({depH:h, depMin:h*60}));
+  const pair = ROUTE_PAIRS.find(p => p.pairId === route.pairId);
+  if (!pair) return SCHEDULE_HOURS.map(h=>({depH:h, depMin:h*60}));
+  const travelMin = TRAVEL_TIMES[route.origin+'-'+route.destination] || 60;
+  return getVanScheduleForPair(pair, travelMin, routeId)
+    .map(s => ({ depH: s.depH, depMin: s.depMin, depM: s.depM }));
+}
+
+function getSlotKey(routeId, depMin) { return routeId+'-'+depMin; }
+
+function getFutureSlots(routeId, bookings, now) {
+  const nowM = now.h * 60 + now.m;
+  const todaySlots = getRouteSlots(routeId).filter(s => s.depMin >= nowM);
+  if (todaySlots.length > 0) {
+    return todaySlots.map(s => ({
+      hour: s.depH, depMin: s.depMin, depM: s.depM,
+      booked: bookings[getSlotKey(routeId, s.depMin)] || 0,
+      avail: SEATS - (bookings[getSlotKey(routeId, s.depMin)] || 0),
+      minsUntil: s.depMin - nowM,
+      isNextDay: false,
+    }));
+  }
+  // After hours — show tomorrow's slots, still read real bookings
+  const minsToMidnight = 24 * 60 - nowM;
+  return getRouteSlots(routeId).map(s => {
+    const b = bookings[getSlotKey(routeId, s.depMin)] || 0;
+    return {
+      hour: s.depH, depMin: s.depMin, depM: s.depM,
+      booked: b, avail: SEATS - b,
+      minsUntil: minsToMidnight + s.depMin,
+      isNextDay: true,
+    };
+  });
+}
+
+function getAllSlots(routeId, bookings, now) {
+  const nowM = now.h * 60 + now.m;
+  const route = DEFAULT_ROUTES.find(r => r.id === routeId);
+  const travelMin = route ? (TRAVEL_TIMES[route.origin+'-'+route.destination] || 60) : 60;
+  const afterHours = now.h >= END_HOUR;
+  if (afterHours) {
+    // Show tomorrow's schedule — still read real bookings for the slot keys
+    const minsToMidnight = 24 * 60 - nowM;
+    return getRouteSlots(routeId).map(s => {
+      const b = bookings[getSlotKey(routeId, s.depMin)] || 0;
+      return {
+        hour: s.depH, depMin: s.depMin, depM: s.depM,
+        booked: b, avail: SEATS - b,
+        minsUntil: minsToMidnight + s.depMin,
+        departed: false, inTransit: false, isNextDay: true,
+      };
+    });
+  }
+  return getRouteSlots(routeId).map(s => ({
+    hour: s.depH, depMin: s.depMin, depM: s.depM,
+    booked: bookings[getSlotKey(routeId, s.depMin)] || 0,
+    avail: SEATS - (bookings[getSlotKey(routeId, s.depMin)] || 0),
+    minsUntil: s.depMin - nowM,
+    departed: s.depMin + travelMin < nowM,
+    inTransit: s.depMin <= nowM && nowM < s.depMin + travelMin,
+    isNextDay: false,
+  }));
+}
+
+function fmtMins(mins) {
+  if (mins <= 0) return 'กำลังออก';
+  if (mins < 60) return 'อีก ' + mins + ' น.';
+  return 'อีก ' + Math.floor(mins/60) + ' ชม.' + (mins%60 ? mins%60+'น.' : '');
+}
+
+// Realtime position of a van on route (0=at origin, 1=at destination)
+function getVanProgress(departHour, travelMins, now) {
+  const nowM = now.h * 60 + now.m;
+  const depM = departHour * 60;
+  if (nowM < depM) return null; // not departed yet
+  const elapsed = nowM - depM;
+  if (elapsed > travelMins) return null; // already arrived
+  return { progress: elapsed / travelMins, minsLeft: travelMins - elapsed, elapsed };
+}
+
+// Get the pair for a route
+function getPairForRoute(routeId) {
+  const route = DEFAULT_ROUTES.find(r => r.id === routeId);
+  return route ? ROUTE_PAIRS.find(p => p.pairId === route.pairId) : null;
+}
+
+// For a pair, each van alternates direction each trip.
+// Van i (0-indexed) starts at nameA if i%2==0, nameB if i%2==1.
+// Trip duration = travelMins. Van departs every (VANS_PER_PAIR * travelMins / VANS_PER_PAIR) ... 
+// Actually: 6 vans share 2 directions. Each van does a trip then turns around.
+// Round-trip time = travelMins*2. Vans are offset by travelMins*2/6 each.
+// Van i departs nameA at: offset_i, offset_i + roundTrip, ...
+// offset_i for van i = i * (travelMins*2) / VANS_PER_PAIR minutes after 07:00
+
+function getVanScheduleForPair(pair, travelMins, targetRouteId) {
+  const route = DEFAULT_ROUTES.find(r => r.id === targetRouteId);
+  if (!route) return [];
+  const goingToB = route.origin === pair.nameA;
+  const startMin = START_HOUR * 60;  // 420
+  const endMin   = END_HOUR   * 60;  // 1080
+  const roundTrip = travelMins * 2;
+  // Each van does: depart from start → arrive → depart back → arrive → repeat
+  // Van i offset: i * (roundTrip / VANS_PER_PAIR)
+  // For direction goingToB:
+  //   Van starts at A (even) → first trip goingToB at startMin + offset
+  //   Van starts at B (odd)  → first trip goingToB after returning: startMin + offset + travelMins
+  const departures = [];
+  for (let van = 0; van < VANS_PER_PAIR; van++) {
+    const vanStartsAtA = van % 2 === 0;
+    const baseOffset = Math.round(van * roundTrip / VANS_PER_PAIR);
+    // First departure in target direction
+    let firstDep;
+    if (goingToB) {
+      firstDep = vanStartsAtA
+        ? startMin + baseOffset                   // starts at A, goes to B right away
+        : startMin + baseOffset + travelMins;     // starts at B, must return to A first → departs A after travelMins
+    } else {
+      firstDep = vanStartsAtA
+        ? startMin + baseOffset + travelMins      // starts at A, goes to B, then comes back
+        : startMin + baseOffset;                  // starts at B, goes to A right away
+    }
+    // Repeat every roundTrip
+    for (let dep = firstDep; dep <= endMin; dep += roundTrip) {
+      if (dep < startMin) continue;
+      departures.push({ van, depMin: dep, depH: Math.floor(dep/60), depM: dep%60 });
+    }
+  }
+  // Deduplicate same depMin (two vans arriving same time)
+  const seen = new Set();
+  return departures
+    .filter(d => { if(seen.has(d.depMin)) return false; seen.add(d.depMin); return true; })
+    .sort((a,b) => a.depMin - b.depMin);
+}
+
+// Active vans on a route right now (departed but not yet arrived)
+function getActiveVans(routeId, bookings, travelMins, now) {
+  const nowM = now.h * 60 + now.m;
+  const route = DEFAULT_ROUTES.find(r => r.id === routeId);
+  if (!route) return [];
+  const pair = ROUTE_PAIRS.find(p => p.pairId === route.pairId);
+  if (!pair) return [];
+  const schedule = getVanScheduleForPair(pair, travelMins, routeId);
+  return schedule
+    .filter(s => s.depMin <= nowM && nowM < s.depMin + travelMins)
+    .map(s => {
+      const elapsed = nowM - s.depMin;
+      return {
+        hour: s.depH, depMin: s.depMin,
+        progress: elapsed / travelMins,
+        minsLeft: travelMins - elapsed,
+        booked: bookings[routeId+'-'+s.depMin] || bookings[routeId+'-'+s.depH] || 0,
+      };
+    });
+}
+
+function getEstimatedArrival(departureHour, routeKey) {
+  const mins = TRAVEL_TIMES[routeKey] || 60;
+  const dep = departureHour * 60;
+  const arr = dep + mins;
+  return fmtT(Math.floor(arr/60) % 24, arr % 60);
+}
+
+function parseCSV(text) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines.length < 2) return [];
+  const hds = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g,'').toLowerCase());
+  return lines.slice(1).map(line => {
+    const vals = line.split(',').map(v => v.trim().replace(/^"|"$/g,''));
+    const row = {};
+    hds.forEach((h,i) => { row[h] = vals[i] || ''; });
+    return row;
+  });
+}
+
+function genQR(text, size=180) {
+  const c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,size,size);
+  const cells = 25, cs = size/cells;
+  const hash = Array.from(text).reduce((a,ch) => (a*31+ch.charCodeAt(0))>>>0, 0);
+  ctx.fillStyle = '#000';
+  for (let r=0; r<cells; r++) for (let col=0; col<cells; col++) {
+    const c1=r<7&&col<7, c2=r<7&&col>=cells-7, c3=r>=cells-7&&col<7;
+    if (c1||c2||c3) {
+      const lr=c1?r:c2?r:r-(cells-7), lc=c1?col:c2?col-(cells-7):col;
+      if (lr===0||lr===6||lc===0||lc===6||(lr>=2&&lr<=4&&lc>=2&&lc<=4)) ctx.fillRect(col*cs,r*cs,cs,cs);
+    } else if ((hash^(r*37+col*17)^(r+col*cells))%3===0) ctx.fillRect(col*cs,r*cs,cs,cs);
+  }
+  return c.toDataURL();
+}
+
+// ── CSS ──
+const CSS = `
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Sarabun',sans-serif;background:#F5F0E8;color:#2C2A26;min-height:100vh;overflow-x:hidden}
+:root{--bg:#F5F0E8;--bg2:#EDE8DC;--card:#FFFFFF;--border:#E0D8C8;--accent:#C8960C;--accent2:#A67C00;--gold:#D4A017;--gold2:#E8B84B;--green:#2D8A4E;--orange:#C97C1A;--red:#C0392B;--text:#2C2A26;--text2:#6B6456;--text3:#A09080}
+::-webkit-scrollbar{width:6px}::-webkit-scrollbar-track{background:#EDE8DC}::-webkit-scrollbar-thumb{background:#D4C4A0;border-radius:3px}
+
+.lw{min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#F5F0E8 0%,#EDE0C4 100%);padding:20px}
+.lb{background:#FFFFFF;border:1px solid #E0D8C8;border-radius:20px;padding:40px 36px;width:100%;max-width:420px;box-shadow:0 8px 32px rgba(180,140,40,.12);animation:fadeUp .4s ease}
+.ll{text-align:center;margin-bottom:28px}
+.ll .ic{font-size:48px;margin-bottom:8px}
+.ll h1{font-family:'Space Grotesk',sans-serif;font-size:28px;font-weight:700;color:#2C2A26}
+.ll .gold-text{background:linear-gradient(135deg,#C8960C,#E8B84B);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.ll p{color:#6B6456;font-size:13px;margin-top:6px}
+.bbk{background:none;border:none;color:#6B6456;cursor:pointer;font-size:13px;font-family:'Sarabun',sans-serif;margin-bottom:16px;padding:0;display:flex;align-items:center;gap:4px}
+.bbk:hover{color:#2C2A26}
+.fg{margin-bottom:18px}
+.fg label{display:block;font-size:11px;font-weight:700;color:#6B6456;margin-bottom:7px;text-transform:uppercase;letter-spacing:.7px}
+.fg input{width:100%;background:#F9F7F2;border:1.5px solid #E0D8C8;border-radius:10px;padding:13px 15px;color:#2C2A26;font-size:15px;font-family:'Sarabun',sans-serif;outline:none;transition:border-color .2s}
+.fg input:focus{border-color:#C8960C;background:#FFFDF5}
+.bp{width:100%;border:none;border-radius:10px;padding:14px;color:#fff;font-size:15px;font-weight:700;font-family:'Sarabun',sans-serif;cursor:pointer;transition:all .2s;margin-top:4px}
+.bp:hover{opacity:.9;transform:translateY(-1px)}.bp:active{transform:scale(.98)}
+.bbl{background:linear-gradient(135deg,#A67C00,#D4A017);box-shadow:0 4px 15px rgba(180,130,0,.3)}
+.bpu{background:linear-gradient(135deg,#6B3FA0,#9B59B6);box-shadow:0 4px 15px rgba(107,63,160,.3)}
+.em{color:#C0392B;font-size:13px;margin-top:6px;text-align:center;padding:8px;background:#FDF0EE;border-radius:8px}
+.login-hint{text-align:center;margin-bottom:18px}
+.hint-tag{display:inline-block;padding:5px 14px;border-radius:20px;font-size:12px;font-weight:700;transition:all .3s}
+.hint-pass{background:rgba(168,124,0,.1);color:#A67C00;border:1.5px solid rgba(168,124,0,.25)}
+.hint-admin{background:rgba(107,63,160,.1);color:#6B3FA0;border:1.5px solid rgba(107,63,160,.25)}
+.login-tip{text-align:center;margin-top:14px;font-size:12px;color:#A09080;line-height:1.6;letter-spacing:.3px}
+
+.hdr{background:rgba(255,255,255,.96);backdrop-filter:blur(12px);border-bottom:2px solid #E8D58A;padding:0 24px;height:64px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;box-shadow:0 2px 12px rgba(180,140,20,.10)}
+.hlogo{display:flex;align-items:center;gap:10px}
+.hlogo h2{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:700;color:#2C2A26}
+.hlogo h2 span{background:linear-gradient(135deg,#A67C00,#E8B84B);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.htime{font-family:'Space Grotesk',sans-serif;font-size:12px;color:#A09080;margin-left:8px;background:#F5F0E8;padding:3px 10px;border-radius:20px;border:1px solid #E0D8C8}
+.hr{display:flex;align-items:center;gap:10px}
+.ub{display:flex;align-items:center;gap:7px;background:#F9F7F2;border:1.5px solid #E0D8C8;border-radius:20px;padding:6px 13px;font-size:13px;color:#6B6456}
+.ub strong{color:#2C2A26}
+.blo{background:transparent;border:1.5px solid #E0D8C8;border-radius:8px;padding:7px 14px;color:#6B6456;font-size:13px;font-family:'Sarabun',sans-serif;cursor:pointer;transition:all .2s}
+.blo:hover{border-color:#C0392B;color:#C0392B;background:#FDF0EE}
+
+.nt{display:flex;gap:4px;padding:16px 24px 0;border-bottom:2px solid #E0D8C8;background:#F5F0E8}
+.tb{padding:10px 20px;border-radius:10px 10px 0 0;border:1.5px solid transparent;border-bottom:none;background:transparent;color:#6B6456;font-size:14px;font-weight:600;font-family:'Sarabun',sans-serif;cursor:pointer;transition:all .2s}
+.tb.act{background:#FFFFFF;border-color:#E0D8C8;border-bottom-color:#FFFFFF;color:#A67C00;margin-bottom:-2px}
+.tb:hover:not(.act){color:#2C2A26;background:#EDE8DC;border-radius:10px 10px 0 0}
+
+.mc{padding:24px;max-width:1200px;margin:0 auto}
+.sb{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-bottom:22px}
+.sc{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:12px;padding:16px 18px;box-shadow:0 2px 8px rgba(180,140,20,.07)}
+.sc .sl{font-size:11px;color:#A09080;text-transform:uppercase;letter-spacing:.5px;margin-bottom:5px}
+.sc .sv{font-size:26px;font-weight:700;font-family:'Space Grotesk',sans-serif}
+.sc .ss{font-size:11px;color:#A09080;margin-top:2px}
+.fb{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px;align-items:center}
+.fl{color:#6B6456;font-size:13px;font-weight:600}
+.ch{padding:7px 15px;border-radius:20px;border:1.5px solid #E0D8C8;background:#FFFFFF;color:#6B6456;font-size:13px;font-family:'Sarabun',sans-serif;cursor:pointer;transition:all .2s;font-weight:500}
+.ch.act,.ch:hover{background:rgba(168,124,0,.1);border-color:#C8960C;color:#A67C00}
+
+.rg{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:18px}
+.rc{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:16px;overflow:hidden;transition:transform .2s,box-shadow .2s;animation:fadeUp .4s ease both;box-shadow:0 2px 12px rgba(180,140,20,.08)}
+.rc:hover{transform:translateY(-3px);box-shadow:0 8px 28px rgba(180,130,20,.15)}
+.ct{padding:18px 18px 14px;border-bottom:1px solid #F0EAD8;position:relative}
+.cb{position:absolute;top:0;left:0;right:0;height:4px;border-radius:4px 4px 0 0}
+.ctt{display:flex;align-items:center;gap:8px;margin-bottom:9px}
+.rd{width:10px;height:10px;border-radius:50%;flex-shrink:0}
+.rn{font-size:15px;font-weight:700;flex:1;color:#2C2A26}
+.rp{font-size:18px;font-weight:700;color:#A67C00}
+.rp span{font-size:11px;color:#A09080;font-weight:400}
+.cm{display:flex;gap:14px;flex-wrap:wrap}
+.mi{display:flex;align-items:center;gap:5px;font-size:12px;color:#6B6456}
+
+.est-badge{display:inline-flex;align-items:center;gap:5px;background:linear-gradient(135deg,rgba(200,150,12,.1),rgba(232,184,75,.1));border:1px solid rgba(200,150,12,.3);border-radius:20px;padding:4px 10px;font-size:11px;color:#A67C00;font-weight:600;margin-top:6px}
+
+.vl{padding:14px 18px}
+.vlt{font-size:11px;font-weight:700;color:#A09080;text-transform:uppercase;letter-spacing:1px;margin-bottom:10px}
+.vi{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid rgba(0,0,0,.04)}
+.vi:last-child{border-bottom:none}
+.vn{font-size:11px;font-weight:700;color:#A09080;width:38px;flex-shrink:0}
+.vt{font-size:12px;color:#6B6456;min-width:44px;flex-shrink:0}
+.bw{flex:1;height:7px;background:#F0EAD8;border-radius:4px;overflow:hidden}
+.bf{height:100%;border-radius:4px;transition:width .5s ease}
+.vs{font-size:12px;font-weight:600;color:#6B6456;min-width:44px;text-align:right}
+.bdg{font-size:10px;font-weight:700;padding:2px 7px;border-radius:8px}
+.bready{background:rgba(45,138,78,.12);color:#2D8A4E;border:1px solid rgba(45,138,78,.25)}
+.bwait{background:rgba(201,124,26,.1);color:#C97C1A;border:1px solid rgba(201,124,26,.25)}
+.bf2{background:rgba(192,57,43,.12);color:#C0392B}
+.bg2{background:rgba(160,144,128,.2);color:#A09080}
+.bgold{background:rgba(200,150,12,.12);color:#C8960C}
+
+.nv{margin:0 18px 14px;padding:12px 15px;background:linear-gradient(135deg,rgba(200,150,12,.06),rgba(232,184,75,.04));border:1.5px solid rgba(200,150,12,.25);border-radius:12px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.nvl{font-size:12px;color:#6B6456}
+.nvt{font-size:20px;font-weight:700;color:#A67C00;font-family:'Space Grotesk',sans-serif}
+.nvcd{font-size:12px;color:#C8960C;font-weight:600}
+.pulse{animation:pulse 2s infinite}
+.nextday-badge{font-size:10px;background:rgba(107,63,160,.1);color:#6B3FA0;border:1px solid rgba(107,63,160,.2);border-radius:6px;padding:2px 6px;margin-left:6px}
+
+.ba{padding:12px 18px 18px}
+.sr{display:flex;align-items:center;gap:10px;margin-bottom:11px}
+.sr label{font-size:13px;color:#6B6456;font-weight:600;flex-shrink:0}
+.si{width:68px;background:#F9F7F2;border:1.5px solid #E0D8C8;border-radius:8px;padding:8px 10px;color:#2C2A26;font-size:15px;font-family:'Sarabun',sans-serif;text-align:center;outline:none}
+.si:focus{border-color:#C8960C}
+.pt{font-size:18px;font-weight:700;color:#2D8A4E;margin-left:auto}
+.pt span{font-size:11px;color:#A09080;font-weight:400}
+.bbk2{width:100%;background:linear-gradient(135deg,#A67C00,#D4A017);border:none;border-radius:10px;padding:13px;color:#fff;font-size:14px;font-weight:700;font-family:'Sarabun',sans-serif;cursor:pointer;transition:all .2s;box-shadow:0 4px 14px rgba(180,130,0,.25)}
+.bbk2:hover{opacity:.9;transform:translateY(-1px)}
+.bbk2:disabled{background:#E0D8C8;color:#A09080;cursor:not-allowed;transform:none;box-shadow:none}
+.nvm{text-align:center;padding:12px;color:#C0392B;font-size:13px;font-weight:600;background:#FDF0EE;border-radius:8px}
+
+.mapw{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:16px;overflow:hidden;height:500px;position:relative;box-shadow:0 2px 12px rgba(180,140,20,.08)}
+.mleg{position:absolute;bottom:14px;left:14px;background:rgba(255,255,255,.95);backdrop-filter:blur(8px);border:1.5px solid #E0D8C8;border-radius:10px;padding:11px 15px;z-index:10;box-shadow:0 4px 14px rgba(0,0,0,.1)}
+.mleg h4{font-size:11px;color:#A09080;margin-bottom:7px;text-transform:uppercase;letter-spacing:.5px}
+.li{display:flex;align-items:center;gap:7px;margin-bottom:5px;font-size:12px;color:#2C2A26}
+.ll2{width:18px;height:3px;border-radius:2px;flex-shrink:0}
+
+.aw{max-width:800px;margin:0 auto}
+.ac{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:16px;padding:28px;margin-bottom:18px;box-shadow:0 2px 12px rgba(180,140,20,.07)}
+.ac h3{font-size:17px;font-weight:700;color:#2C2A26;margin-bottom:5px}
+.ac p{color:#6B6456;font-size:13px;margin-bottom:18px}
+.uz{border:2px dashed #D4C4A0;border-radius:12px;padding:36px;text-align:center;cursor:pointer;transition:all .2s;background:#FDFAF3}
+.uz:hover{border-color:#C8960C;background:rgba(200,150,12,.04)}
+.uz .ui{font-size:40px;margin-bottom:10px}
+.uz p{color:#6B6456;font-size:13px;margin:0}
+.uz input{display:none}
+.sbn{background:rgba(45,138,78,.08);border:1.5px solid rgba(45,138,78,.25);border-radius:10px;padding:12px 18px;color:#2D8A4E;font-weight:600;font-size:13px;margin-top:14px;display:flex;align-items:center;gap:8px}
+.st{width:100%;border-collapse:collapse;font-size:13px;margin-top:12px}
+.st th,.st td{padding:9px 12px;text-align:left;border-bottom:1px solid #F0EAD8}
+.st th{color:#A67C00;font-weight:700;background:#FDFAF3;font-size:11px;text-transform:uppercase}
+.st td{color:#6B6456}.st td:first-child{color:#2C2A26;font-family:monospace}
+.cb2{background:#F9F7F2;border-radius:8px;padding:12px 15px;font-family:monospace;font-size:12px;color:#2D8A4E;margin-top:12px;overflow-x:auto;line-height:1.7;border:1px solid #E0D8C8}
+
+.mo{position:fixed;inset:0;background:rgba(0,0,0,.5);backdrop-filter:blur(4px);z-index:200;display:flex;align-items:center;justify-content:center;padding:20px;animation:fadeIn .2s ease}
+.mb{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:24px;width:100%;max-width:420px;overflow:hidden;animation:slideUp .3s ease;max-height:90vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.2)}
+.mh{padding:18px 22px 14px;border-bottom:1.5px solid #F0EAD8;background:linear-gradient(135deg,rgba(200,150,12,.06),rgba(232,184,75,.03));display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:#FFFFFF}
+.mh h3{font-size:17px;font-weight:700;color:#2C2A26}
+.mc2{background:rgba(0,0,0,.06);border:none;border-radius:50%;width:34px;height:34px;font-size:17px;color:#6B6456;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .2s}
+.mc2:hover{background:rgba(192,57,43,.12);color:#C0392B}
+.mbody{padding:22px}
+.tid{text-align:center;margin-bottom:18px}
+.tid .tl{font-size:10px;color:#A09080;text-transform:uppercase;letter-spacing:1px}
+.tid .tv{font-size:26px;font-weight:700;font-family:'Space Grotesk',sans-serif;background:linear-gradient(135deg,#A67C00,#D4A017);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.tr2{display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid rgba(0,0,0,.05);font-size:13px}
+.tr2:last-of-type{border-bottom:none}
+.tla{color:#6B6456}.tva{color:#2C2A26;font-weight:600;text-align:right;max-width:58%}
+.db{margin:14px 0 0;padding:13px 15px;background:rgba(200,150,12,.06);border:1.5px solid rgba(200,150,12,.2);border-radius:10px}
+.dbt{font-size:10px;color:#A09080;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-bottom:9px}
+.qw{text-align:center;margin-top:18px;padding-top:18px;border-top:1px solid #F0EAD8}
+.qw p{font-size:11px;color:#A09080;margin-top:9px}
+
+.es{text-align:center;padding:70px 20px}
+.es .ei{font-size:60px;margin-bottom:14px}
+.es h3{font-size:19px;font-weight:700;margin-bottom:7px;color:#2C2A26}
+.es p{color:#6B6456;font-size:13px;margin-bottom:22px}
+.drc{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:12px;padding:16px 18px;margin-bottom:12px;box-shadow:0 1px 6px rgba(180,140,20,.06)}
+.vc{background:rgba(45,138,78,.08);border-radius:8px;padding:5px 11px;font-size:11px;color:#2D8A4E;font-weight:600;display:inline-block;margin:3px;border:1px solid rgba(45,138,78,.15)}
+.vc.fu{background:rgba(192,57,43,.08);color:#C0392B;border-color:rgba(192,57,43,.15)}
+.vc.gn{background:rgba(160,144,128,.12);color:#A09080;border-color:rgba(160,144,128,.2)}
+.vc.vc-transit{background:rgba(45,138,78,.08);color:#2D8A4E;border-color:rgba(45,138,78,.2)}
+
+/* History Tab */
+.hist-empty{text-align:center;padding:50px 20px;color:#A09080}
+.hist-item{background:#FFFFFF;border:1.5px solid #E0D8C8;border-radius:14px;padding:18px;margin-bottom:14px;box-shadow:0 2px 10px rgba(180,140,20,.07);transition:box-shadow .2s}
+.hist-item:hover{box-shadow:0 4px 18px rgba(180,130,20,.13)}
+.hist-header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}
+.hist-id{font-family:'Space Grotesk',sans-serif;font-size:18px;font-weight:700;background:linear-gradient(135deg,#A67C00,#D4A017);-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.hist-date{font-size:11px;color:#A09080;margin-top:2px}
+.hist-route{font-size:15px;font-weight:700;color:#2C2A26;margin-bottom:8px}
+.hist-meta{display:flex;gap:14px;flex-wrap:wrap}
+.hist-tag{display:flex;align-items:center;gap:5px;font-size:12px;color:#6B6456;background:#F9F7F2;padding:4px 10px;border-radius:20px;border:1px solid #E0D8C8}
+.hist-price{font-size:16px;font-weight:700;color:#2D8A4E}
+
+/* Admin dashboard stats */
+.adm-stat{background:linear-gradient(135deg,#FFFFFF,#FDFAF3);border:1.5px solid #E8D58A;border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:4px}
+
+/* Section header */
+.sec-hdr{margin-bottom:20px}
+.sec-hdr h3{font-size:19px;font-weight:700;color:#2C2A26}
+.sec-hdr p{color:#6B6456;font-size:13px;margin-top:3px}
+
+/* Divider */
+.divider{height:1px;background:#E0D8C8;margin:20px 0}
+
+/* Realtime badge */
+.rt-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:#2D8A4E;background:rgba(45,138,78,.08);padding:3px 9px;border-radius:20px;border:1px solid rgba(45,138,78,.2)}
+.rt-dot{width:6px;height:6px;border-radius:50%;background:#2D8A4E;animation:pulse 1.5s infinite}
+
+/* Excel upload */
+.upload-types{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.upload-type-tag{padding:4px 12px;border-radius:20px;font-size:11px;font-weight:700;background:rgba(45,138,78,.08);color:#2D8A4E;border:1px solid rgba(45,138,78,.2)}
+
+.vi-sel{background:rgba(200,150,12,.07);border-radius:8px;margin:0 -4px;padding-left:4px;padding-right:4px}
+.slot-eta{font-size:10px;min-width:52px;text-align:right;flex-shrink:0}
+.chosen-slot{font-size:13px;color:#6B6456;margin-bottom:10px;padding:8px 12px;background:#FDFAF3;border-radius:8px;border:1px solid #E8D58A}
+.transit-box{padding:12px 18px 4px;border-bottom:1px solid #F0EAD8}
+.transit-item{margin-bottom:12px}
+.transit-meta{display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px}
+.transit-dep{color:#6B6456;font-weight:600}
+.transit-left{color:#2D8A4E;font-weight:700}
+.transit-bar-wrap{display:flex;align-items:center;gap:6px}
+.transit-loc{font-size:10px;color:#A09080;white-space:nowrap;flex-shrink:0;max-width:70px;overflow:hidden;text-overflow:ellipsis}
+.transit-bar{flex:1;height:8px;background:#F0EAD8;border-radius:4px;position:relative;overflow:visible}
+.transit-fill{height:100%;background:linear-gradient(90deg,#D4A017,#E8B84B);border-radius:4px}
+.transit-van{position:absolute;top:-8px;font-size:18px;transition:left .5s linear}
+.active-vans-bar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.active-van-card{background:#FFFFFF;border:1.5px solid #E8D58A;border-radius:10px;padding:10px 14px;min-width:160px;flex:1}
+@keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes slideUp{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+@media(max-width:600px){.mc{padding:14px}.rg{grid-template-columns:1fr}.hdr{padding:0 14px}.nt{padding:10px 14px 0;gap:2px}.tb{padding:8px 11px;font-size:12px}.sb{grid-template-columns:repeat(2,1fr)}.lb{padding:32px 22px}.hr .ub{display:none}}
+`;
+
+// BroadcastChannel for real-time seat sync
+
+
+function App() {
+  const [user, setUser] = useState(() => {
+    try { const s = localStorage.getItem('vf_session'); return s ? JSON.parse(s) : null; } catch { return null; }
+  });
+  const [routes, setRoutes] = useState(() => {
+    // Always start from DEFAULT_ROUTES to ensure pairId is present
+    // Merge any custom routes from localStorage on top
+    try {
+      const s = localStorage.getItem('vf_routes');
+      if (s) {
+        const saved = JSON.parse(s);
+        // If saved routes have pairId, use them; otherwise fall back to defaults
+        if (saved.length > 0 && saved[0].pairId !== undefined) return saved;
+      }
+    } catch {}
+    return initRoutes(DEFAULT_ROUTES);
+  });
+  // bookings: synced with Firebase Realtime Database
+  const [bookings, setBookings] = useState({});
+  const [drivers, setDrivers] = useState(DEFAULT_DRIVERS);
+  const [tab, setTab] = useState('routes');
+  const [filter, setFilter] = useState('all');
+  const [ticket, setTicket] = useState(null);
+  const [now, setNow] = useState(getNow());
+  const [history, setHistory] = useState([]);  // populated after login
+  const fbRef = useRef(null); // Firebase ref placeholder
+
+  useEffect(() => {
+    const styleEl = document.createElement('style');
+    styleEl.textContent = CSS;
+    document.head.appendChild(styleEl);
+    const t = setInterval(() => setNow(getNow()), 1000);
+
+    // Firebase Realtime Database listener — syncs bookings across all devices
+    const bookingsRef = db.ref('bookings');
+    bookingsRef.on('value', snap => {
+      const val = snap.val();
+      setBookings(val || {});
+    });
+
+    return () => {
+      clearInterval(t);
+      bookingsRef.off();
+    };
+  }, []);
+
+  function handleLogin(u) {
+    setUser(u);
+    localStorage.setItem('vf_session', JSON.stringify(u));
+    // Load only this user's history
+    const ownerKey = u.phone || u.name;
+    try {
+      const all = JSON.parse(localStorage.getItem('vf_history') || '[]');
+      setHistory(all.filter(t => t.ownerPhone === ownerKey));
+    } catch { setHistory([]); }
+  }
+
+  function handleLogout() {
+    setUser(null);
+    localStorage.removeItem('vf_session');
+  }
+
+  function handleBook(routeId, selectedHour, seats) {
+    const route = routes.find(r => r.id === routeId);
+    const key = String(routeId) + '-' + String(selectedHour); // e.g. "1-420"
+    // Use functional update to avoid stale closure
+    // Write to Firebase — listener will update state on all devices
+    db.ref('bookings/' + key).transaction(current => (current || 0) + seats);
+
+    const pool = drivers.filter(d => d.route_id === routeId);
+    const drv = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+    const routeKey = route.origin + '-' + route.destination;
+    const travelMin = TRAVEL_TIMES[routeKey] || 60;
+    const arrM = selectedHour * 60 + travelMin;
+    const estArr = fmtT(Math.floor(arrM/60) % 24, arrM % 60);
+
+    const newTicket = {
+      id: genBID(),
+      routeStr: route.origin + ' → ' + route.destination,
+      seats, total: route.price * seats, perSeat: route.price,
+      departure: fmtT(selectedHour, 0),
+      arrivalEst: estArr,
+      travelMins: travelMin,
+      bookedAt: new Date().toLocaleString('th-TH'),
+      plate: drv ? drv.license_plate : '-',
+      driverName: drv ? drv.driver_name : '-',
+      rating: drv ? drv.rating : null,
+      isNextDay: false,
+      ownerPhone: user ? (user.phone || user.name) : 'guest',
+    };
+    setTicket(newTicket);
+
+    const allHistory = (() => { try { return JSON.parse(localStorage.getItem('vf_history') || '[]'); } catch { return []; } })();
+    const newHistory = [newTicket, ...allHistory].slice(0, 200);
+    localStorage.setItem('vf_history', JSON.stringify(newHistory));
+    setHistory(newHistory.filter(t => t.ownerPhone === (user ? (user.phone || user.name) : 'guest')));
+  }
+
+  function handleRouteUpload(rows) {
+    const parsed = rows.map((r,i) => {
+      const id = parseInt(r.route_id)||i+1;
+      const pId = parseInt(r.pair_id) || Math.ceil(id/2);
+      return {
+        id, origin: r.origin||'', destination: r.destination||'',
+        price: parseFloat(r.price)||100, pairId: pId,
+      };
+    }).filter(r => r.origin && r.destination);
+    if (parsed.length > 0) {
+      const nr = initRoutes(parsed);
+      setRoutes(nr);
+      localStorage.setItem('vf_routes', JSON.stringify(nr));
+    }
+    return parsed.length;
+  }
+
+  function handleDriverUpload(rows) {
+    const parsed = rows.map(r => ({
+      van_id: r.van_id||'', route_id: parseInt(r.route_id)||0,
+      driver_name: r.driver_name||'', license_plate: r.license_plate||'',
+      rating: parseFloat(r.rating)||4.0,
+    })).filter(d => d.driver_name && d.license_plate);
+    if (parsed.length > 0) setDrivers(parsed);
+    return parsed.length;
+  }
+
+  const filtered = routes.filter(r => {
+    if (filter === 'from') return r.origin === 'Burapha University';
+    if (filter === 'to') return r.destination === 'Burapha University';
+    return true;
+  });
+
+  if (!user) return React.createElement(LoginPage, { onLogin: handleLogin });
+
+  const isAdmin = user.role === 'admin';
+  return React.createElement('div', null,
+    React.createElement(Header, { user, now, onLogout: handleLogout }),
+    React.createElement('div', { className: 'nt' },
+      React.createElement('button', { className: 'tb'+(tab==='routes'?' act':''), onClick: () => setTab('routes') }, 'เส้นทาง'),
+      React.createElement('button', { className: 'tb'+(tab==='map'?' act':''), onClick: () => setTab('map') }, 'แผนที่'),
+      !isAdmin && React.createElement('button', { className: 'tb'+(tab==='history'?' act':''), onClick: () => setTab('history') }, 'ประวัติการจอง'),
+      isAdmin && React.createElement('button', { className: 'tb'+(tab==='admin'?' act':''), onClick: () => setTab('admin') }, 'Admin')
+    ),
+    React.createElement('div', { className: 'mc' },
+      tab === 'routes' && (
+        isAdmin
+          ? React.createElement(AdminDashboard, { routes, bookings, now })
+          : React.createElement('div', null,
+              React.createElement(FilterBar, { filter, setFilter }),
+              filtered.length === 0
+                ? React.createElement('div', { className: 'es' }, React.createElement('div', { className: 'ei' }, '🔍'), React.createElement('h3', null, 'ไม่พบเส้นทาง'), React.createElement('p', null, 'ลองเปลี่ยนตัวกรอง'))
+                : React.createElement('div', { className: 'rg' }, filtered.map((r,i) => React.createElement(RouteCard, { key: r.id, route: r, bookings, now, onBook: handleBook, delay: i*70 })))
+            )
+      ),
+      tab === 'map' && React.createElement(MapView, { routes, bookings, now }),
+      tab === 'history' && !isAdmin && React.createElement(HistoryTab, { history }),
+      tab === 'admin' && isAdmin && React.createElement(AdminPage, { onRouteUpload: handleRouteUpload, onDriverUpload: handleDriverUpload, drivers })
+    ),
+    ticket && React.createElement(TicketModal, { ticket, onClose: () => setTicket(null) })
+  );
+}
+
+// ── LOGIN PAGE: login + register + admin in one place ──
+function LoginPage({ onLogin }) {
+  const [view, setView] = useState('login'); // 'login' | 'register'
+  const [f1, setF1] = useState('');
+  const [f2, setF2] = useState('');
+  const [regName, setRegName] = useState('');
+  const [regPhone, setRegPhone] = useState('');
+  const [err, setErr] = useState('');
+
+  const isAdminMode = f1.trim().toLowerCase() === 'admin';
+
+  function getUsers() {
+    try { return JSON.parse(localStorage.getItem('vf_users') || '{}'); } catch { return {}; }
+  }
+  function saveUsers(db) {
+    localStorage.setItem('vf_users', JSON.stringify(db));
+  }
+
+  function submitLogin() {
+    const u = f1.trim(), p = f2.trim();
+    if (!u) { setErr('กรุณากรอกข้อมูล'); return; }
+    // Admin
+    if (u === ADMIN_CRED.username) {
+      if (p !== ADMIN_CRED.password) { setErr('รหัสผ่านไม่ถูกต้อง'); return; }
+      onLogin({ role: 'admin', name: 'ผู้ดูแลระบบ' }); return;
+    }
+    // Passenger: phone only
+    if (!/^\d{9,10}$/.test(u)) { setErr('กรุณากรอกเบอร์โทร 9-10 หลัก'); return; }
+    const db = getUsers();
+    if (!db[u]) { setErr('ไม่พบเบอร์นี้ในระบบ กรุณาสมัครสมาชิกก่อน'); return; }
+    onLogin({ role: 'passenger', name: db[u].name, phone: u });
+  }
+
+  function submitRegister() {
+    const name = regName.trim(), phone = regPhone.trim();
+    if (!name) { setErr('กรุณากรอกชื่อ-นามสกุล'); return; }
+    if (!/^\d{9,10}$/.test(phone)) { setErr('กรุณากรอกเบอร์โทร 9-10 หลัก'); return; }
+    const db = getUsers();
+    if (db[phone]) { setErr('เบอร์นี้มีในระบบแล้ว กรุณาเข้าสู่ระบบ'); return; }
+    db[phone] = { name, phone };
+    saveUsers(db);
+    onLogin({ role: 'passenger', name, phone });
+  }
+
+  function switchView(v) { setView(v); setErr(''); setF1(''); setF2(''); setRegName(''); setRegPhone(''); }
+
+  if (view === 'register') return React.createElement('div', { className: 'lw' },
+    React.createElement('div', { className: 'lb' },
+      React.createElement('div', { className: 'll' },
+        React.createElement('h1', null, React.createElement('span', { className: 'gold-text' }, 'Van'), React.createElement('span', null, 'Flow')),
+        React.createElement('p', null, 'สมัครสมาชิก')
+      ),
+      React.createElement('div', { className: 'fg' },
+        React.createElement('label', null, 'ชื่อ-นามสกุล'),
+        React.createElement('input', { type: 'text', placeholder: 'เช่น สมชาย ใจดี', value: regName, autoFocus: true,
+          onChange: e => { setRegName(e.target.value); setErr(''); },
+          onKeyDown: e => e.key === 'Enter' && submitRegister() })
+      ),
+      React.createElement('div', { className: 'fg' },
+        React.createElement('label', null, 'เบอร์โทรศัพท์'),
+        React.createElement('input', { type: 'tel', placeholder: '0812345678', value: regPhone,
+          onChange: e => { setRegPhone(e.target.value); setErr(''); },
+          onKeyDown: e => e.key === 'Enter' && submitRegister() })
+      ),
+      err && React.createElement('div', { className: 'em' }, err),
+      React.createElement('button', { className: 'bp bbl', onClick: submitRegister }, 'สมัครสมาชิก'),
+      React.createElement('div', { className: 'login-tip' },
+        'มีบัญชีแล้ว? ',
+        React.createElement('span', { style: { color: '#A67C00', cursor: 'pointer', fontWeight: 600 }, onClick: () => switchView('login') }, 'เข้าสู่ระบบ')
+      )
+    )
+  );
+
+  // Admin mode: show username + password
+  if (isAdminMode) return React.createElement('div', { className: 'lw' },
+    React.createElement('div', { className: 'lb' },
+      React.createElement('div', { className: 'll' },
+        React.createElement('h1', null, React.createElement('span', { className: 'gold-text' }, 'Van'), React.createElement('span', null, 'Flow')),
+        React.createElement('p', null, 'Burapha Van Booking System')
+      ),
+      React.createElement('div', { className: 'fg' },
+        React.createElement('label', null, 'Username'),
+        React.createElement('input', { type: 'text', value: f1, autoFocus: true,
+          onChange: e => { setF1(e.target.value); setErr(''); },
+          onKeyDown: e => e.key === 'Enter' && submitLogin() })
+      ),
+      React.createElement('div', { className: 'fg' },
+        React.createElement('label', null, 'Password'),
+        React.createElement('input', { type: 'password', placeholder: '••••••', value: f2,
+          onChange: e => { setF2(e.target.value); setErr(''); },
+          onKeyDown: e => e.key === 'Enter' && submitLogin() })
+      ),
+      err && React.createElement('div', { className: 'em' }, err),
+      React.createElement('button', { className: 'bp bbl', onClick: submitLogin }, 'เข้าสู่ระบบ'),
+      React.createElement('div', { className: 'login-tip' },
+        React.createElement('span', { style: { color: '#A67C00', cursor: 'pointer', fontWeight: 600 }, onClick: () => { setF1(''); setErr(''); } }, 'ย้อนกลับ')
+      )
+    )
+  );
+
+  // Passenger mode: phone only
+  return React.createElement('div', { className: 'lw' },
+    React.createElement('div', { className: 'lb' },
+      React.createElement('div', { className: 'll' },
+        React.createElement('h1', null, React.createElement('span', { className: 'gold-text' }, 'Van'), React.createElement('span', null, 'Flow')),
+        React.createElement('p', null, 'Burapha Van Booking System')
+      ),
+      React.createElement('div', { className: 'fg' },
+        React.createElement('label', null, 'เบอร์โทรศัพท์'),
+        React.createElement('input', { type: 'tel', placeholder: '0812345678', value: f1, autoFocus: true,
+          onChange: e => { setF1(e.target.value); setErr(''); },
+          onKeyDown: e => e.key === 'Enter' && submitLogin() })
+      ),
+      err && React.createElement('div', { className: 'em' }, err),
+      React.createElement('button', { className: 'bp bbl', onClick: submitLogin }, 'เข้าสู่ระบบ'),
+      React.createElement('div', { className: 'login-tip' },
+        'ยังไม่มีบัญชี? ',
+        React.createElement('span', { style: { color: '#A67C00', cursor: 'pointer', fontWeight: 600 }, onClick: () => switchView('register') }, 'สมัครสมาชิก'),
+        React.createElement('span', { style: { color: '#A09080', margin: '0 8px' } }, '|'),
+        React.createElement('span', { style: { color: '#A09080', cursor: 'pointer' }, onClick: () => { setF1('admin'); setErr(''); } }, 'Admin')
+      )
+    )
+  );
+}
+
+function Header({ user, now, onLogout }) {
+  const t = fmtT(now.h, now.m) + ':' + p2(now.s);
+  return React.createElement('div', { className: 'hdr' },
+    React.createElement('div', { className: 'hlogo' },
+      React.createElement('h2', null, React.createElement('span', null, 'Van'), React.createElement('span', { style: { background: 'linear-gradient(135deg,#A67C00,#E8B84B)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' } }, 'Flow')),
+      React.createElement('span', { className: 'htime' }, t)
+    ),
+    React.createElement('div', { className: 'hr' },
+      React.createElement('div', { className: 'rt-badge' }, React.createElement('span', { className: 'rt-dot' }), 'Realtime'),
+      React.createElement('div', { className: 'ub' }, React.createElement('strong', null, user.name)),
+      React.createElement('button', { className: 'blo', onClick: onLogout }, 'ออกจากระบบ')
+    )
+  );
+}
+
+function StatsBar({ routes, bookings }) {
+  const totalSlots = routes.reduce((a,r)=> a + getRouteSlots(r.id).length * SEATS, 0);
+  const totalBooked = Object.values(bookings).reduce((a,b) => a+b, 0);
+  const totalRounds = routes.reduce((a,r)=> a + getRouteSlots(r.id).length, 0);
+  const data = [
+    ['เส้นทาง', routes.length, 'เส้นทาง', '#A67C00'],
+    ['รอบวันนี้', totalRounds, 'รอบ', '#6B3FA0'],
+    ['ที่นั่งว่าง', Math.max(0, totalSlots - totalBooked), 'ที่นั่ง', '#2D8A4E'],
+    ['จองแล้ว', totalBooked, 'ที่นั่ง', '#C97C1A'],
+  ];
+  return React.createElement('div', { className: 'sb' },
+    data.map(([l,v,s,c]) => React.createElement('div', { className: 'sc', key: l },
+      React.createElement('div', { className: 'sl' }, l),
+      React.createElement('div', { className: 'sv', style: { color: c } }, v),
+      React.createElement('div', { className: 'ss' }, s)
+    ))
+  );
+}
+
+function FilterBar({ filter, setFilter }) {
+  return React.createElement('div', { className: 'fb' },
+    React.createElement('span', { className: 'fl' }, 'ตัวกรอง:'),
+    [['all','ทั้งหมด'],['from','ออกจากบูรพา'],['to','กลับบูรพา']].map(([v,l]) =>
+      React.createElement('button', { key: v, className: 'ch'+(filter===v?' act':''), onClick: () => setFilter(v) }, l)
+    )
+  );
+}
+
+function RouteCard({ route, bookings, now, onBook, delay }) {
+  const [seats, setSeats] = useState(1);
+  const [selectedHour, setSelectedHour] = useState(null);
+  const routeKey = route.origin + '-' + route.destination;
+  const travelMin = TRAVEL_TIMES[routeKey] || 60;
+  const futureSlots = getFutureSlots(route.id, bookings, now);
+  const allSlots = getAllSlots(route.id, bookings, now);
+  const activeVans = getActiveVans(route.id, bookings, travelMin, now);
+
+  // Auto-select nearest available slot
+  const nearestSlot = futureSlots.find(s => s.avail > 0) || null;
+  const chosen = selectedHour !== null ? futureSlots.find(s => s.depMin === selectedHour) : nearestSlot;
+  const chosenAvail = chosen ? chosen.avail : 0;
+  const total = seats * route.price;
+  const afterHour = now.h >= END_HOUR;
+
+  return React.createElement('div', { className: 'rc', style: { animationDelay: delay+'ms' } },
+    React.createElement('div', { className: 'cb', style: { background: route.color } }),
+    // Header
+    React.createElement('div', { className: 'ct' },
+      React.createElement('div', { className: 'ctt' },
+        React.createElement('div', { className: 'rd', style: { background: route.color } }),
+        React.createElement('div', { className: 'rn' }, route.origin + ' → ' + route.destination),
+        React.createElement('div', { className: 'rp' }, route.price, React.createElement('span', null, ' ฿/ที่นั่ง'))
+      ),
+      React.createElement('div', { className: 'est-badge' },
+        'ใช้เวลาประมาณ ' + (travelMin >= 60 ? Math.floor(travelMin/60)+'ชม.'+(travelMin%60?travelMin%60+'น.':'') : travelMin+'น.')
+      )
+    ),
+    // Active vans in transit
+    activeVans.length > 0 && React.createElement('div', { className: 'transit-box' },
+      React.createElement('div', { className: 'vlt', style:{marginBottom:8} }, 'รถกำลังวิ่ง'),
+      activeVans.map(v => {
+        const pct = Math.round(v.progress * 100);
+        const originLabel = (LOCS[route.origin] || {label: route.origin}).label;
+        const destLabel = (LOCS[route.destination] || {label: route.destination}).label;
+        return React.createElement('div', { key: v.hour, className: 'transit-item' },
+          React.createElement('div', { className: 'transit-meta' },
+            React.createElement('span', { className: 'transit-dep' }, 'ออก '+fmtT(v.hour,0)),
+            React.createElement('span', { className: 'transit-left' }, 'ถึงใน '+v.minsLeft+' น.')
+          ),
+          React.createElement('div', { className: 'transit-bar-wrap' },
+            React.createElement('span', { className: 'transit-loc' }, originLabel),
+            React.createElement('div', { className: 'transit-bar' },
+              React.createElement('div', { className: 'transit-fill', style:{width:pct+'%'} }),
+              React.createElement('div', { className: 'transit-van', style:{left:'calc('+pct+'% - 10px)'} }, '🚐')
+            ),
+            React.createElement('span', { className: 'transit-loc' }, destLabel)
+          )
+        );
+      })
+    ),
+    // Schedule slots
+    React.createElement('div', { className: 'vl' },
+      React.createElement('div', { className: 'vlt' }, 'ตารางเวลาวันนี้'),
+      allSlots.map(s => {
+            const pct = Math.min(100, (s.booked / SEATS) * 100);
+            const barColor = pct >= 100 ? '#C0392B' : pct > 60 ? '#C97C1A' : '#2D8A4E';
+            let badge, badgeCls;
+            if (s.departed && !s.inTransit) { badge = 'ออกแล้ว'; badgeCls = 'bdg bg2'; }
+            else if (s.inTransit) { badge = 'กำลังวิ่ง'; badgeCls = 'bdg bready'; }
+            else if (s.avail <= 0) { badge = 'เต็ม'; badgeCls = 'bdg bf2'; }
+            else if (s.avail <= 3) { badge = 'ว่าง '+s.avail; badgeCls = 'bdg bwait'; }
+            else { badge = 'ว่าง '+s.avail; badgeCls = 'bdg bgold'; }
+            const isChosen = chosen && chosen.hour === s.hour;
+            return React.createElement('div', {
+              className: 'vi'+(isChosen?' vi-sel':''),
+              key: s.hour,
+              onClick: () => !s.departed && !s.inTransit && s.avail > 0 && setSelectedHour(s.depMin),
+              style: { cursor: (!s.departed && !s.inTransit && s.avail > 0) ? 'pointer' : 'default' }
+            },
+              React.createElement('div', { className: 'vt', style:{fontWeight: isChosen?700:400, color: isChosen?'#A67C00':'#6B6456'} },
+                fmtT(s.hour, s.depM||0), s.isNextDay ? React.createElement('span', { className:'nextday-badge', style:{marginLeft:4} }, 'พรุ่งนี้') : null
+              ),
+              React.createElement('span', { className: badgeCls }, badge),
+              React.createElement('div', { className: 'bw' }, React.createElement('div', { className: 'bf', style:{width:pct+'%', background:barColor} })),
+              React.createElement('div', { className: 'vs' }, s.booked+'/'+SEATS),
+              !s.departed && !s.inTransit && React.createElement('div', { className: 'slot-eta', style:{color: isChosen?'#A67C00':'#A09080'} }, fmtMins(s.minsUntil))
+            );
+          })
+    ),
+    // Booking section
+    chosen && React.createElement('div', { className: 'ba' },
+      chosenAvail <= 0
+        ? React.createElement('div', { className: 'nvm' }, 'รอบนี้เต็มแล้ว กรุณาเลือกรอบอื่น')
+        : React.createElement('div', null,
+            React.createElement('div', { className: 'chosen-slot' },
+              React.createElement('span', null, 'รอบที่เลือก: '),
+              React.createElement('strong', { style:{color:'#A67C00'} }, fmtT(chosen.hour, chosen.depM||0)),
+              chosen.isNextDay && React.createElement('span', { className:'nextday-badge', style:{marginLeft:6} }, 'พรุ่งนี้'),
+              React.createElement('span', { style:{color:'#A09080', fontSize:12, marginLeft:8} },
+                'ถึงประมาณ ' + fmtT(Math.floor((chosen.hour*60+travelMin)/60)%24, (chosen.hour*60+travelMin)%60)
+              )
+            ),
+            React.createElement('div', { className: 'sr' },
+              React.createElement('label', null, 'จำนวนที่นั่ง:'),
+              React.createElement('input', { type:'number', className:'si', min:1, max:Math.min(chosenAvail,12), value:seats,
+                onChange: e => setSeats(Math.max(1,Math.min(parseInt(e.target.value)||1, Math.min(chosenAvail,12)))) }),
+              React.createElement('div', { className: 'pt' }, total.toLocaleString(), React.createElement('span', null, ' ฿'))
+            ),
+            React.createElement('button', { className:'bbk2', onClick:() => onBook(route.id, chosen.depMin, seats) },
+              'จองที่นั่ง '+seats+' ที่นั่ง — '+total.toLocaleString()+' ฿'
+            )
+          )
+    ),
+
+  );
+}
+
+function HistoryTab({ history }) {
+  if (!history || history.length === 0) return React.createElement('div', { className: 'hist-empty' },
+    
+    React.createElement('h3', { style: { fontSize: 17, fontWeight: 700, color: '#6B6456', marginBottom: 6 } }, 'ยังไม่มีประวัติการจอง'),
+    React.createElement('p', null, 'เมื่อจองรถตู้แล้ว ประวัติจะปรากฏที่นี่')
+  );
+
+  return React.createElement('div', null,
+    React.createElement('div', { className: 'sec-hdr' },
+      React.createElement('h3', null, 'ประวัติการจอง'),
+      React.createElement('p', null, 'รายการจองทั้งหมด '+history.length+' รายการ')
+    ),
+    history.map((t, i) => React.createElement('div', { className: 'hist-item', key: i },
+      React.createElement('div', { className: 'hist-header' },
+        React.createElement('div', null,
+          React.createElement('div', { className: 'hist-id' }, t.id),
+          React.createElement('div', { className: 'hist-date' }, t.bookedAt)
+        ),
+        React.createElement('div', { className: 'hist-price' }, t.total.toLocaleString()+' ฿')
+      ),
+      React.createElement('div', { className: 'hist-route' }, t.routeStr),
+      React.createElement('div', { className: 'hist-meta' },
+        React.createElement('span', { className: 'hist-tag' }, ''+t.seats+' ที่นั่ง'),
+        React.createElement('span', { className: 'hist-tag' }, 'ออก '+t.departure),
+        React.createElement('span', { className: 'hist-tag' }, 'ถึง ~'+t.arrivalEst),
+        t.plate !== '-' && React.createElement('span', { className: 'hist-tag' }, t.plate)
+      )
+    ))
+  );
+}
+
+function AdminDashboard({ routes, bookings, now }) {
+  const nowM = now.h * 60 + now.m;
+  const totalBook = Object.values(bookings).reduce((a,b)=>a+b,0);
+  const totalCap = routes.reduce((a,r)=> a + getRouteSlots(r.id).length * SEATS, 0);
+  const rev = routes.reduce((a,r)=>{
+    const slots = getRouteSlots(r.id);
+    const s = slots.reduce((t,sl)=> t + (bookings[getSlotKey(r.id, sl.depMin)]||0)*r.price, 0);
+    return a+s;
+  },0);
+  return React.createElement('div', null,
+    React.createElement('div', { className: 'sec-hdr' },
+      React.createElement('h3', null, 'Dashboard ระบบ'),
+      React.createElement('p', null, 'ภาพรวมการจองและสถานะรถตู้ทั้งหมด — อัปเดต Realtime')
+    ),
+    React.createElement(StatsBar, { routes, bookings }),
+    React.createElement('div', { className: 'sb', style: { marginBottom: 20 } },
+      React.createElement('div', { className: 'adm-stat' },
+        React.createElement('div', { className: 'sl' }, 'รายได้รวม'),
+        React.createElement('div', { className: 'sv', style: { color: '#2D8A4E' } }, rev.toLocaleString()),
+        React.createElement('div', { className: 'ss' }, 'บาท')
+      ),
+      React.createElement('div', { className: 'adm-stat' },
+        React.createElement('div', { className: 'sl' }, 'อัตราการจอง'),
+        React.createElement('div', { className: 'sv', style: { color: '#C97C1A' } }, totalCap>0?Math.round(totalBook/totalCap*100)+'%':'0%'),
+        React.createElement('div', { className: 'ss' }, totalBook+'/'+totalCap+' ที่นั่ง')
+      ),
+      React.createElement('div', { className: 'adm-stat' },
+        React.createElement('div', { className: 'sl' }, 'เส้นทาง'),
+        React.createElement('div', { className: 'sv', style: { color: '#A67C00' } }, routes.length),
+        React.createElement('div', { className: 'ss' }, 'เส้นทางทั้งหมด')
+      )
+    ),
+    routes.map(r => {
+      const maxCap = getRouteSlots(r.id).length * SEATS;
+      const routeKey = r.origin+'-'+r.destination;
+      const tm = TRAVEL_TIMES[routeKey] || 60;
+      return React.createElement('div', { className: 'drc', key: r.id },
+        React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
+          React.createElement('div', { style: { width: 10, height: 10, borderRadius: '50%', background: r.color } }),
+          React.createElement('span', { style: { fontWeight: 700, flex: 1, color: '#2C2A26' } }, r.origin+' → '+r.destination),
+          React.createElement('span', { style: { fontSize: 12, color: '#A67C00', fontWeight: 700 } }, r.price+' ฿/ที่นั่ง'),
+          React.createElement('span', { style: { fontSize: 12, color: '#6B6456' } }, (() => {
+            const slots = getRouteSlots(r.id);
+            const rb = slots.reduce((a,sl)=>a+(bookings[getSlotKey(r.id,sl.depMin)]||0),0);
+            return rb+'/'+maxCap+' ('+Math.round(rb/maxCap*100)+'%)';
+          })())
+        ),
+        React.createElement('div', null,
+          getRouteSlots(r.id).map(sl => {
+            const booked = bookings[getSlotKey(r.id, sl.depMin)]||0;
+            const travelMin = TRAVEL_TIMES[r.origin+'-'+r.destination]||60;
+            const gone = sl.depMin + travelMin < nowM;
+            const inTransit = sl.depMin <= nowM && nowM < sl.depMin + travelMin;
+            const isFull = booked >= SEATS;
+            const cls = 'vc'+(gone?' gn':inTransit?' vc-transit':isFull?' fu':'');
+            return React.createElement('span', { key: sl.depMin, className: cls },
+              fmtT(sl.depH, sl.depM)+' · '+booked+'/'+SEATS+(gone?'':inTransit?' 🚐':isFull?' 🔴':' 🟢')
+            );
+          })
+        )
+      );
+    })
+  );
+}
+
+function MapView({ routes, bookings, now }) {
+  const mapRef = useRef(null), mapObj = useRef(null), markersRef = useRef([]);
+  const isActive = now.h >= START_HOUR && now.h <= END_HOUR;
+
+  useEffect(() => {
+    if (!mapRef.current) return;
+    if (!document.getElementById('lf-css')) {
+      const lnk = document.createElement('link'); lnk.id='lf-css'; lnk.rel='stylesheet';
+      lnk.href='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
+      document.head.appendChild(lnk);
+    }
+    if (!window.L) {
+      const s = document.createElement('script');
+      s.src='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+      s.onload=()=>initMap(); document.head.appendChild(s);
+    } else initMap();
+  }, []);
+
+  useEffect(()=>{ if(mapObj.current && window.L) updateVans(); }, [now.h, now.m, bookings]);
+
+  function lerp(a,b,t){ return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t]; }
+
+  function initMap() {
+    if(mapObj.current) return;
+    const L=window.L;
+    const map=L.map(mapRef.current,{center:[13.6,100.7],zoom:9});
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap',maxZoom:18}).addTo(map);
+    mapObj.current=map;
+    const seen=new Set();
+    routes.forEach(r=>{
+      const o=LOCS[r.origin],d=LOCS[r.destination]; if(!o||!d) return;
+      L.polyline([[o.lat,o.lng],[d.lat,d.lng]],{color:r.color,weight:3,opacity:.6,dashArray:'6 4'}).addTo(map);
+      [r.origin,r.destination].forEach(name=>{
+        if(seen.has(name)) return; seen.add(name);
+        const loc=LOCS[name];
+        const icon=L.divIcon({html:'<div style="background:#fff;border:2.5px solid #C8960C;border-radius:50%;width:14px;height:14px;box-shadow:0 2px 6px rgba(0,0,0,.2)"></div>',iconSize:[14,14],iconAnchor:[7,7],className:''});
+        L.marker([loc.lat,loc.lng],{icon}).addTo(map).bindPopup('<strong>'+name+'</strong><br><small>'+(LOCS[name]||{label:name}).label+'</small>');
+      });
+    });
+    updateVans();
+  }
+
+  function updateVans() {
+    const L=window.L; if(!L||!mapObj.current) return;
+    markersRef.current.forEach(m=>{try{mapObj.current.removeLayer(m);}catch(e){}});
+    markersRef.current=[];
+    if(!isActive) return;
+    routes.forEach(r=>{
+      const o=LOCS[r.origin],d=LOCS[r.destination]; if(!o||!d) return;
+      const travelMin=TRAVEL_TIMES[r.origin+'-'+r.destination]||60;
+      const active=getActiveVans(r.id, bookings, travelMin, now);
+      active.forEach(v=>{
+        const pos=lerp([o.lat,o.lng],[d.lat,d.lng],v.progress);
+        const flip=d.lng<o.lng?-1:1;
+        const popup='<strong>'
+          +r.origin.replace('Burapha University','บูรพา')
+          +' → '+r.destination.replace('Burapha University','บูรพา')+'</strong><br>'
+          +'ออก '+fmtT(v.hour,0)+'<br>'
+          +'<span style="color:#C8960C;font-weight:700">ถึงปลายทางใน '+v.minsLeft+' นาที</span>';
+        const icon=L.divIcon({
+          html:'<div style="font-size:20px;filter:drop-shadow(0 2px 4px rgba(0,0,0,.3));transform:scaleX('+flip+')">🚐</div>',
+          iconSize:[24,24],iconAnchor:[12,12],className:''
+        });
+        const m=L.marker(pos,{icon}).addTo(mapObj.current).bindPopup(popup);
+        markersRef.current.push(m);
+      });
+    });
+  }
+
+  const allActive=routes.flatMap(r=>{
+    const travelMin=TRAVEL_TIMES[r.origin+'-'+r.destination]||60;
+    return getActiveVans(r.id,bookings,travelMin,now).map(v=>({...v,route:r,travelMin}));
+  });
+
+  return React.createElement('div', null,
+    React.createElement('div', { className: 'sec-hdr' },
+      React.createElement('h3', null, 'แผนที่เส้นทาง'),
+      React.createElement('p', null, isActive
+        ? (allActive.length>0 ? 'มีรถวิ่งอยู่ '+allActive.length+' คัน — คลิกรถเพื่อดูรายละเอียด' : 'ยังไม่มีรถออก หรือรถถึงปลายทางแล้ว')
+        : 'สิ้นสุดบริการวันนี้ — ไม่มีรถวิ่ง')
+    ),
+    isActive && allActive.length>0 && React.createElement('div', { className: 'active-vans-bar' },
+      allActive.map((v,i)=>React.createElement('div', { key:i, className:'active-van-card' },
+        React.createElement('div', { style:{fontSize:11,color:'#6B6456'} },
+          v.route.origin.replace('Burapha University','บูรพา')+' → '+v.route.destination.replace('Burapha University','บูรพา')
+        ),
+        React.createElement('div', { style:{fontWeight:700,color:'#A67C00',fontSize:13} }, 'ออก '+fmtT(v.hour,0)),
+        React.createElement('div', { style:{fontSize:12,color:'#2D8A4E',fontWeight:600} }, 'ถึงใน '+v.minsLeft+' น.')
+      ))
+    ),
+    React.createElement('div', { className: 'mapw' },
+      React.createElement('div', { ref: mapRef, style:{width:'100%',height:'100%'} }),
+      React.createElement('div', { className: 'mleg' },
+        React.createElement('h4', null, 'เส้นทาง'),
+        routes.map(r=>React.createElement('div', { className:'li', key:r.id },
+          React.createElement('div', { className:'ll2', style:{background:r.color} }),
+          React.createElement('span', null, r.origin.replace('Burapha University','บูรพา')+' → '+r.destination.replace('Burapha University','บูรพา'))
+        )),
+        !isActive && React.createElement('div', { style:{marginTop:7,paddingTop:7,borderTop:'1px solid #E0D8C8',fontSize:11,color:'#C0392B',fontWeight:600} }, 'นอกเวลาให้บริการ')
+      )
+    )
+  );
+}
+
+function AdminPage({ onRouteUpload, onDriverUpload, drivers }) {
+  const [rSt, setRSt] = useState('');
+  const [dSt, setDSt] = useState('');
+  const rRef = useRef(), dRef = useRef();
+
+  function handleFile(e, type) {
+    const file = e.target.files[0]; if (!file) return;
+    const ext = file.name.split('.').pop().toLowerCase();
+
+    const processRows = (rows) => {
+      try {
+        if (type === 'route') { const n = onRouteUpload(rows); setRSt(n>0?'ok_'+n:'err'); }
+        else { const n = onDriverUpload(rows); setDSt(n>0?'ok_'+n:'err'); }
+      } catch(e2) { type==='route'?setRSt('err'):setDSt('err'); }
+    };
+
+    if (ext === 'csv') {
+      const reader = new FileReader();
+      reader.onload = evt => { try { processRows(parseCSV(evt.target.result)); } catch { type==='route'?setRSt('err'):setDSt('err'); } };
+      reader.readAsText(file, 'UTF-8');
+    } else if (ext === 'xlsx' || ext === 'xls') {
+      const reader = new FileReader();
+      reader.onload = evt => {
+        try {
+          const wb = XLSX.read(new Uint8Array(evt.target.result), { type: 'array' });
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
+          // Normalize keys to lowercase
+          const rows = json.map(r => {
+            const row = {};
+            Object.keys(r).forEach(k => { row[k.trim().toLowerCase()] = String(r[k]).trim(); });
+            return row;
+          });
+          processRows(rows);
+        } catch { type==='route'?setRSt('err'):setDSt('err'); }
+      };
+      reader.readAsArrayBuffer(file);
+    } else {
+      type==='route'?setRSt('err'):setDSt('err');
+    }
+    e.target.value = '';
+  }
+
+  return React.createElement('div', { className: 'aw' },
+    React.createElement('div', { className: 'ac' },
+      React.createElement('h3', null, 'Import ข้อมูลเส้นทาง'),
+      React.createElement('p', null, 'อัปโหลด CSV หรือ Excel เพื่อเพิ่ม/แก้ไขเส้นทางและราคา'),
+      React.createElement('div', { className: 'upload-types' },
+        React.createElement('span', { className: 'upload-type-tag' }, '✅ .csv'),
+        React.createElement('span', { className: 'upload-type-tag' }, '✅ .xlsx'),
+        React.createElement('span', { className: 'upload-type-tag' }, '✅ .xls')
+      ),
+      React.createElement('div', { className: 'uz', onClick: () => rRef.current.click() },
+        React.createElement('div', { className: 'ui' }, '🗺️'),
+        React.createElement('p', null, React.createElement('strong', null, 'คลิกเพื่ออัปโหลด routes.csv / routes.xlsx')),
+        React.createElement('p', { style: { marginTop: 4, fontSize: 11 } }, 'คอลัมน์: route_id, origin, destination, price'),
+        React.createElement('input', { ref: rRef, type: 'file', accept: '.csv,.xlsx,.xls', onChange: e => handleFile(e,'route') })
+      ),
+      rSt.startsWith('ok') && React.createElement('div', { className: 'sbn' }, '✅ โหลดเส้นทางสำเร็จ — '+rSt.split('_')[1]+' เส้นทาง'),
+      rSt === 'err' && React.createElement('p', { style: { color: '#C0392B', marginTop: 10, fontSize: 13 } }, '❌ ไม่สามารถอ่านไฟล์ได้ ตรวจสอบคอลัมน์ให้ถูกต้อง')
+    ),
+    React.createElement('div', { className: 'ac' },
+      React.createElement('h3', null, 'Import ข้อมูลคนขับ'),
+      React.createElement('p', null, 'ข้อมูลคนขับจะแสดงใน QR Ticket หลังผู้โดยสารจอง'),
+      React.createElement('div', { className: 'upload-types' },
+        React.createElement('span', { className: 'upload-type-tag' }, '✅ .csv'),
+        React.createElement('span', { className: 'upload-type-tag' }, '✅ .xlsx'),
+        React.createElement('span', { className: 'upload-type-tag' }, '✅ .xls')
+      ),
+      React.createElement('div', { className: 'uz', onClick: () => dRef.current.click() },
+        React.createElement('div', { className: 'ui' }, '👤'),
+        React.createElement('p', null, React.createElement('strong', null, 'คลิกเพื่ออัปโหลด drivers.csv / drivers.xlsx')),
+        React.createElement('p', { style: { marginTop: 4, fontSize: 11 } }, 'คอลัมน์: van_id, route_id, driver_name, license_plate, rating'),
+        React.createElement('input', { ref: dRef, type: 'file', accept: '.csv,.xlsx,.xls', onChange: e => handleFile(e,'driver') })
+      ),
+      dSt.startsWith('ok') && React.createElement('div', { className: 'sbn' }, '✅ โหลดข้อมูลคนขับสำเร็จ — '+dSt.split('_')[1]+' คน'),
+      dSt === 'err' && React.createElement('p', { style: { color: '#C0392B', marginTop: 10, fontSize: 13 } }, '❌ ไม่สามารถอ่านไฟล์ได้ ตรวจสอบคอลัมน์ให้ถูกต้อง')
+    ),
+    React.createElement('div', { className: 'ac' },
+      React.createElement('h3', null, 'ข้อมูลคนขับปัจจุบัน ('+drivers.length+' คน)'),
+      React.createElement('p', null, 'แสดงใน QR Ticket ของผู้โดยสาร — import เพื่ออัปเดต'),
+      React.createElement('div', { style: { overflowX: 'auto' } },
+        React.createElement('table', { className: 'st' },
+          React.createElement('thead', null, React.createElement('tr', null,
+            ['Van ID','Route','ชื่อคนขับ','ทะเบียนรถ','คะแนน'].map(h => React.createElement('th', { key: h }, h))
+          )),
+          React.createElement('tbody', null, drivers.map((d,i) =>
+            React.createElement('tr', { key: i },
+              React.createElement('td', null, d.van_id),
+              React.createElement('td', { style: { color: '#A09080', fontSize: 11 } }, 'route '+d.route_id),
+              React.createElement('td', { style: { color: '#2C2A26' } }, d.driver_name),
+              React.createElement('td', { style: { fontWeight: 700, color: '#A67C00' } }, d.license_plate),
+              React.createElement('td', { style: { color: '#C8960C' } }, '★'.repeat(Math.floor(d.rating))+'☆'.repeat(5-Math.floor(d.rating))+' ('+d.rating+')')
+            )
+          ))
+        )
+      ),
+      React.createElement('div', { className: 'cb2', style: { marginTop: 14 } },
+        React.createElement('div', { style: { color: '#A09080', fontFamily: 'Sarabun', fontSize: 12, marginBottom: 5 } }, 'ตัวอย่าง routes.xlsx คอลัมน์:'),
+        'route_id | origin | destination | price', React.createElement('br'),
+        '1 | Burapha University | Rangsit | 150'
+      )
+    )
+  );
+}
+
+function Stars({ rating }) {
+  const f = Math.floor(rating);
+  return React.createElement('span', null,
+    React.createElement('span', { style: { color: '#D4A017' } }, '★'.repeat(f)),
+    React.createElement('span', { style: { color: '#D4C4A0' } }, '☆'.repeat(5-f)),
+    React.createElement('span', { style: { color: '#A09080', fontSize: 11, marginLeft: 5 } }, '('+rating+')')
+  );
+}
+
+function TicketModal({ ticket, onClose }) {
+  const qrRef = useRef();
+  useEffect(() => {
+    if (qrRef.current) {
+      const data = 'VanFlow|'+ticket.id+'|'+ticket.routeStr+'|'+ticket.seats+'seats|'+ticket.total+'THB|'+ticket.departure+'|'+ticket.plate;
+      const img = document.createElement('img');
+      img.src = genQR(data, 180);
+      img.style.cssText = 'border-radius:8px;background:#fff;padding:8px;box-shadow:0 2px 12px rgba(0,0,0,.1)';
+      qrRef.current.innerHTML = '';
+      qrRef.current.appendChild(img);
+    }
+  }, [ticket]);
+
+  return React.createElement('div', { className: 'mo', onClick: e => e.target===e.currentTarget&&onClose() },
+    React.createElement('div', { className: 'mb' },
+      React.createElement('div', { className: 'mh' },
+        React.createElement('h3', null, 'ตั๋วการจอง'),
+        React.createElement('button', { className: 'mc2', onClick: onClose }, '✕')
+      ),
+      React.createElement('div', { className: 'mbody' },
+        React.createElement('div', { className: 'tid' },
+          React.createElement('div', { className: 'tl' }, 'Booking ID'),
+          React.createElement('div', { className: 'tv' }, ticket.id)
+        ),
+        [
+          ['เส้นทาง', ticket.routeStr],
+          ['จำนวนที่นั่ง', ticket.seats+' ที่นั่ง'],
+          ['ราคาต่อที่นั่ง', ticket.perSeat.toLocaleString()+' ฿'],
+          ['ราคารวม', ticket.total.toLocaleString()+' ฿'],
+          ['เวลาออกรถ', ticket.departure+(ticket.isNextDay?' (พรุ่งนี้)':'')],
+          ['ถึงปลายทาง ~', ticket.arrivalEst+' (ประมาณ '+ticket.travelMins+'นาที)'],
+          ['เวลาจอง', ticket.bookedAt],
+        ].map(([l,v]) => React.createElement('div', { className: 'tr2', key: l },
+          React.createElement('span', { className: 'tla' }, l),
+          React.createElement('span', { className: 'tva' }, v)
+        )),
+        React.createElement('div', { className: 'db' },
+          React.createElement('div', { className: 'dbt' }, 'ข้อมูลรถและคนขับ'),
+          React.createElement('div', { className: 'tr2', style: { padding: '6px 0' } },
+            React.createElement('span', { className: 'tla' }, 'คนขับ'),
+            React.createElement('span', { style: { fontWeight: 700, color: '#2C2A26', fontSize: 14 } }, ticket.driverName||'-')
+          ),
+          React.createElement('div', { className: 'tr2', style: { padding: '6px 0' } },
+            React.createElement('span', { className: 'tla' }, 'ทะเบียนรถ'),
+            React.createElement('span', { style: { fontWeight: 700, color: '#A67C00', fontSize: 14 } }, ticket.plate)
+          ),
+          React.createElement('div', { className: 'tr2', style: { padding: '6px 0', borderBottom: 'none' } },
+            React.createElement('span', { className: 'tla' }, 'คะแนนคนขับ'),
+            React.createElement('span', { className: 'tva' }, ticket.rating ? React.createElement(Stars, { rating: ticket.rating }) : '-')
+          )
+        ),
+        React.createElement('div', { className: 'qw' },
+          React.createElement('div', { ref: qrRef }),
+          React.createElement('p', null, 'สแกน QR Code นี้เพื่อขึ้นรถ')
+        )
+      )
+    )
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(React.createElement(App));
+</script>
+</body>
+</html>
